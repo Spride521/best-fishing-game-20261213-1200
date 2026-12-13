@@ -1,0 +1,49 @@
+/* Sounding Slip No. 7 — cream stock, navy ink, one vermilion stamp. */
+:root {
+  --stock: #f3ead6;
+  --ink: #16324f;
+  --stamp: #c93a22;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  min-height: 100%;
+  background: #e7dbc0;
+  background-image: radial-gradient(#d8c9a4 1px, transparent 1px);
+  background-size: 22px 22px;
+  font-family: Georgia, "Times New Roman", serif;
+}
+#stage-wrap {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+}
+#stage {
+  width: min(1280px, 100%);
+  aspect-ratio: 16 / 9;
+  height: auto;
+  display: block;
+  background: var(--stock);
+  border: 3px solid var(--ink);
+  box-shadow: 10px 10px 0 rgba(22, 50, 79, 0.28);
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+#stage:focus-visible {
+  outline: 4px solid var(--stamp);
+  outline-offset: 3px;
+}
+#fallback {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+@media (max-width: 640px) {
+  #stage-wrap { padding: 4px; }
+  #stage { border-width: 2px; box-shadow: 4px 4px 0 rgba(22, 50, 79, 0.28); }
+}
