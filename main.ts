@@ -2,7 +2,7 @@
 // Copies game/ and screenshots/ to the output directory and writes
 // dossier.json with the kit's buildDossier. Deterministic: sorted walks,
 // no timestamps, byte-identical on every run.
-import { cpSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildDossier } from "./vendor/makefun-game.ts";
@@ -30,6 +30,10 @@ function copyTreeSorted(fromDir: string, toDir: string): number {
 
 function handIn(): void {
   mkdirSync(outputDir, { recursive: true });
+  /* clear only the two known output subdirs first, so a reused output
+     directory cannot retain files removed or renamed in the source */
+  rmSync(join(outputDir, "game"), { recursive: true, force: true });
+  rmSync(join(outputDir, "screenshots"), { recursive: true, force: true });
   const gameFiles = copyTreeSorted(join(repoRoot, "game"), join(outputDir, "game"));
   const shotFiles = copyTreeSorted(
     join(repoRoot, "screenshots"),

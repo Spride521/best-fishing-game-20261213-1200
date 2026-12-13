@@ -6,6 +6,7 @@ const SlipAudio = (() => {
   let ctx = null;
   let master = null;
   let lastClick = 0;
+  let lastCreak = 0;
 
   function wakeAudio() {
     if (ctx) {
@@ -69,8 +70,10 @@ const SlipAudio = (() => {
     noiseBurst(0.03, 1800, 3200, 0.1);
   }
 
-  function strainCreak(tension) {
-    if (!ctx) return;
+  /* throttled like the ratchet: one creak at a time, whatever the fps */
+  function strainCreak(tension, nowMs) {
+    if (!ctx || nowMs - lastCreak < 180) return;
+    lastCreak = nowMs;
     tone(90 + tension * 1.6, 0.16, "sawtooth", 0.035);
   }
 

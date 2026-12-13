@@ -61,8 +61,14 @@
     settled: false,
     bellRung: false,
     mouseX: 348,
+    mouseInWater: false,
     keys: {},
-    pressHeld: false,
+    /* pointer and Space are tracked separately: releasing the control
+       that did not begin a charge must never cast */
+    heldPointer: false,
+    heldSpace: false,
+    pointerId: null,
+    chargeSource: null,
   };
 
   /* timers for the wait/bite/fight beats, all in seconds */
@@ -74,12 +80,29 @@
     state.messageT = 2.6;
   }
 
+  /* Drop every latched input; a charge interrupted this way is cancelled
+     back to aim, never cast by a later release. */
+  function clearHeldInputs() {
+    state.keys = {};
+    state.heldPointer = false;
+    state.heldSpace = false;
+    state.pointerId = null;
+    state.mouseInWater = false;
+    if (state.fight) {
+      state.fight.lean = 0;
+      state.fight.reeling = false;
+    }
+    if (state.mode === "charge") state.mode = "aim";
+    state.chargeSource = null;
+  }
+
   function phaseFor(clockLeft) {
     const elapsed = DAY_SECONDS - clockLeft;
     return PHASES[Math.min(3, Math.floor(elapsed / 60))];
   }
 
   function startDay() {
+    clearHeldInputs();
     state.mode = "aim";
     state.clockLeft = DAY_SECONDS;
     state.phase = "Dawn";
@@ -98,6 +121,7 @@
   function settleDay() {
     if (state.settled) return;
     state.settled = true;
+    clearHeldInputs();
     state.mode = "settle";
     state.wallet += state.dayValue;
     store.save(state);
@@ -108,15 +132,17 @@
 
   /* ---------- cast, bite, strike ---------- */
 
-  function beginCharge() {
+  function beginCharge(source) {
     if (state.mode !== "aim") return;
     state.mode = "charge";
+    state.chargeSource = source;
     state.chargeT = 0;
     state.depth = 1;
   }
 
   function releaseCast() {
     if (state.mode !== "charge") return;
+    state.chargeSource = null;
     state.floatX = state.aimX;
     state.floatDepth = Math.round(state.depth * 10) / 10;
     state.spot = SlipFish.nearestSpot(state.aimX);
@@ -207,18 +233,20 @@
       else if (state.mouseX > fishX + 70) lean = 1;
     }
     f.lean = lean;
-    f.reeling = state.pressHeld || !!state.keys.Space;
+    f.reeling = state.heldPointer || state.heldSpace;
 
     const pull = f.species.runPull;
     if (f.reeling) {
       const rate = state.upgrades.reel ? 2.2 : 1.8;
       f.dist -= rate * dt;
       let rise = (f.runPhase === "run" ? 24 * pull : 5) * dt;
-      if (lean !== 0 && lean === -f.runDir) rise *= 0.5;       /* lean against */
-      else if (lean !== 0 && lean === f.runDir) rise *= 1.3;   /* lean with it */
+      /* the directional lean multiplier belongs to the run itself;
+         slack and the warning telegraph are anticipation only */
+      if (f.runPhase === "run" && lean !== 0 && lean === -f.runDir) rise *= 0.5;
+      else if (f.runPhase === "run" && lean !== 0 && lean === f.runDir) rise *= 1.3;
       f.tension += rise;
       SlipAudio.ratchetClick(performance.now());
-      if (f.tension > 78) SlipAudio.strainCreak(f.tension);
+      if (f.tension > 78) SlipAudio.strainCreak(f.tension, performance.now());
     } else {
       f.tension -= 18 * dt;
       f.dist = Math.min(f.startDist + 4, f.dist + 0.4 * dt * (f.runPhase === "run" ? 2.2 : 1));
@@ -297,7 +325,9 @@
     if (state.messageT > 0) state.messageT -= dt;
     if (state.mode === "title" || state.mode === "settle" || state.codexOpen) return;
 
-    state.clockLeft -= dt;
+    /* clamped at zero: a final fight or landing may resolve past the
+       bell, but the clock itself never reads negative */
+    state.clockLeft = Math.max(0, state.clockLeft - dt);
     const newPhase = phaseFor(state.clockLeft);
     if (newPhase !== state.phase) {
       state.phase = newPhase;
@@ -348,9 +378,16 @@
   }
 
   function frame(now) {
-    const dt = Math.min(0.05, (now - lastNow) / 1000);
+    /* advance by real elapsed time in bounded substeps, so the 850 ms
+       strike window and the four-minute day keep their length even at
+       low frame rates; the 1 s cap only bites after a hidden tab */
+    let remaining = Math.min(1, Math.max(0, (now - lastNow) / 1000));
     lastNow = now;
-    step(dt);
+    while (remaining > 0) {
+      const dt = Math.min(remaining, 1 / 60);
+      step(dt);
+      remaining -= dt;
+    }
     SlipDraw.drawScene(ctx, state, now / 1000);
     requestAnimationFrame(frame);
   }
@@ -370,42 +407,79 @@
       point.y >= rect.y && point.y <= rect.y + rect.h;
   }
 
-  function pressDown(point) {
+  /* the water playfield: left of the sales slip, between header and footer.
+     Presses on the slip (outside its shop buttons), header or footer are
+     never fishing verbs — they cannot cast, spook, strike or reel. */
+  function inPlayfield(point) {
+    return point.x < SlipDraw.WATER_W &&
+      point.y > SlipDraw.HEADER && point.y < SlipDraw.FOOTER;
+  }
+
+  function aimAt(point) {
+    state.mouseX = point.x;
+    state.mouseInWater = inPlayfield(point);
+    if ((state.mode === "aim" || state.mode === "charge") && inPlayfield(point)) {
+      state.aimX = Math.max(312, Math.min(900, point.x));
+      state.spot = SlipFish.nearestSpot(state.aimX);
+    }
+  }
+
+  function pressDown(point, pointerId) {
     SlipAudio.wakeAudio();
     canvas.focus();
-    if (state.codexOpen) { state.codexOpen = false; return; }
+    if (state.codexOpen) {
+      state.codexOpen = false;
+      clearHeldInputs();
+      return;
+    }
     if (inside(point, SlipDraw.BUTTONS.grip)) return buyUpgrade("grip");
     if (inside(point, SlipDraw.BUTTONS.reel)) return buyUpgrade("reel");
     if (state.mode === "title" || state.mode === "settle") {
       if (inside(point, SlipDraw.BUTTONS.start)) startDay();
       return;
     }
-    state.pressHeld = true;
-    if (state.mode === "aim") beginCharge();
+    if (!inPlayfield(point) || state.heldPointer) return;
+    /* aim from the press itself, before charging: a first tap with no
+       preceding move lands where it was tapped */
+    aimAt(point);
+    state.heldPointer = true;
+    state.pointerId = pointerId;
+    if (state.mode === "aim") beginCharge("pointer");
     else if (state.mode === "wait" || state.mode === "bite") strike();
   }
 
-  function pressUp() {
-    const wasHeld = state.pressHeld;
-    state.pressHeld = false;
-    if (wasHeld && state.mode === "charge") releaseCast();
+  /* only the control that began the charge can release it into a cast */
+  function pressUp(source, pointerId) {
+    if (source === "pointer") {
+      if (!state.heldPointer) return;
+      if (pointerId !== undefined && state.pointerId !== null &&
+          pointerId !== state.pointerId) return;
+      state.heldPointer = false;
+      state.pointerId = null;
+    } else {
+      if (!state.heldSpace) return;
+      state.heldSpace = false;
+    }
+    if (state.mode === "charge" && state.chargeSource === source) releaseCast();
   }
 
   canvas.addEventListener("pointermove", (event) => {
-    const point = toStage(event);
-    state.mouseX = point.x;
-    state.mouseInWater = point.x < SlipDraw.WATER_W && point.y > SlipDraw.HEADER;
-    if ((state.mode === "aim" || state.mode === "charge") && point.x < SlipDraw.WATER_W) {
-      state.aimX = Math.max(312, Math.min(900, point.x));
-      state.spot = SlipFish.nearestSpot(state.aimX);
-    }
+    aimAt(toStage(event));
   });
   canvas.addEventListener("pointerdown", (event) => {
     event.preventDefault();
-    pressDown(toStage(event));
+    pressDown(toStage(event), event.pointerId);
   });
-  window.addEventListener("pointerup", pressUp);
+  window.addEventListener("pointerup", (event) => {
+    pressUp("pointer", event.pointerId);
+  });
   canvas.addEventListener("pointerleave", () => { state.mouseInWater = false; });
+  /* focus loss or a cancelled pointer drops every held input and lean */
+  window.addEventListener("pointercancel", clearHeldInputs);
+  window.addEventListener("blur", clearHeldInputs);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) clearHeldInputs();
+  });
 
   window.addEventListener("keydown", (event) => {
     if (["Space", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.code)) {
@@ -413,21 +487,37 @@
     }
     if (event.repeat) return;
     SlipAudio.wakeAudio();
+    /* while the codex is open, only dismissal works; Space, E, B and the
+       arrows must not act on the paused game behind it */
+    if (state.codexOpen) {
+      if (event.code === "KeyC" || event.code === "Escape") {
+        state.codexOpen = false;
+        clearHeldInputs();
+      }
+      return;
+    }
     state.keys[event.code] = true;
     if (event.code === "KeyB") toggleBait();
-    if (event.code === "KeyC") state.codexOpen = !state.codexOpen;
+    if (event.code === "KeyC") {
+      state.codexOpen = true;
+      clearHeldInputs();
+    }
     if (event.code === "KeyE" && state.mode !== "title" && state.mode !== "settle") settleDay();
     if (event.code === "Enter" && (state.mode === "title" || state.mode === "settle")) startDay();
     if (event.code === "Space") {
-      state.pressHeld = true;
       if (state.mode === "title" || state.mode === "settle") startDay();
-      else if (state.mode === "aim") beginCharge();
-      else if (state.mode === "wait" || state.mode === "bite") strike();
+      else {
+        state.heldSpace = true;
+        if (state.mode === "aim") beginCharge("space");
+        else if (state.mode === "wait" || state.mode === "bite") strike();
+      }
     }
   });
   window.addEventListener("keyup", (event) => {
     state.keys[event.code] = false;
-    if (event.code === "Space") pressUp();
+    /* cleanup always runs, but a release behind the codex never casts
+       (opening it already cancelled any charge) */
+    if (event.code === "Space") pressUp("space");
   });
 
   /* read-only window for playtest scripts; the game needs none of it */
@@ -443,6 +533,8 @@
     get runPhase() { return state.fight ? state.fight.runPhase : ""; },
     get clockLeft() { return state.clockLeft; },
     get phase() { return state.phase; },
+    get aimX() { return state.aimX; },
+    get codexOpen() { return state.codexOpen; },
   };
 
   requestAnimationFrame(frame);

@@ -453,7 +453,10 @@ const SlipDraw = (() => {
       const label = spot.name.toUpperCase() + " " + spot.depth.toFixed(1) + "m";
       ctx.font = "bold 14px " + SERIF;
       const w = ctx.measureText(label).width + 16;
-      const labelX = spot.id === "pilings" ? spot.x + 26 : spot.x;
+      /* eelgrass tag sits right of its marker so the cover fish, frozen
+         on the line over the spot, never hides the label */
+      const labelX = spot.id === "pilings" ? spot.x + 26
+        : spot.id === "eelgrass" ? spot.x + 96 : spot.x;
       ctx.fillStyle = active ? "#fff3d6" : "rgba(251,246,233,0.88)";
       ctx.fillRect(labelX - w / 2, SURFACE - 34, w, 22);
       ctx.strokeStyle = active ? STAMP : "rgba(22,50,79,0.5)";
